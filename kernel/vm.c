@@ -349,15 +349,16 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
   uint64 n, va0, pa0;
 
   while(len > 0){
-    va0 = PGROUNDDOWN(dstva);
-    pa0 = walkaddr(pagetable, va0);
+    va0 = PGROUNDDOWN(dstva);         // 定位页表起始位置
+    pa0 = walkaddr(pagetable, va0);   // 查询页表 vritual 2 physical
     if(pa0 == 0)
       return -1;
-    n = PGSIZE - (dstva - va0);
+    n = PGSIZE - (dstva - va0);       // 剩余空间
     if(n > len)
       n = len;
-    memmove((void *)(pa0 + (dstva - va0)), src, n);
+    memmove((void *)(pa0 + (dstva - va0)), src, n);  // 复制数据
 
+    // 更新剩余部分
     len -= n;
     src += n;
     dstva = va0 + PGSIZE;
