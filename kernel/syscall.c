@@ -1,3 +1,11 @@
+/** syscalls.c - xv6 的 System call 集中解决
+ *    - syscall[] 映射调用号到具体的系统调用函数
+ *    - syscall() 实现系统调用的调度，
+ *        当用户执行 ecall 指令陷入内核后，该函数从 trapframe->a7 中读取系统调用号
+ *        执行对应的函数，并将返回值存入 trapframe->a0
+ *    - argraw() 读取系统调用的参数
+ */
+
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -105,6 +113,10 @@ extern uint64 sys_wait(void);
 extern uint64 sys_write(void);
 extern uint64 sys_uptime(void);
 
+/* ===== Update for lab2 ===== */
+extern uint64 sys_trace(void);
+extern uint64 sys_info(void);
+
 static uint64 (*syscalls[])(void) = {
 [SYS_fork]    sys_fork,
 [SYS_exit]    sys_exit,
@@ -127,6 +139,37 @@ static uint64 (*syscalls[])(void) = {
 [SYS_link]    sys_link,
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
+
+/* ===== Update for lab2 ===== */
+[SYS_trace]   sys_trace,
+[SYS_sysinfo] sys_info,
+
+};
+
+static char *syscalls_name[] = {
+  [SYS_fork]    "fork",
+  [SYS_exit]    "exit",
+  [SYS_wait]    "wait",
+  [SYS_pipe]    "pipe",
+  [SYS_read]    "read",
+  [SYS_kill]    "kill",
+  [SYS_exec]    "exec",
+  [SYS_fstat]   "fstat",
+  [SYS_chdir]   "chdir",
+  [SYS_dup]     "dup",
+  [SYS_getpid]  "getpid",
+  [SYS_sbrk]    "sbrk",
+  [SYS_sleep]   "sleep",
+  [SYS_uptime]  "uptime",
+  [SYS_open]    "open",
+  [SYS_write]   "write",
+  [SYS_mknod]   "mknod",
+  [SYS_unlink]  "unlink", 
+  [SYS_link]    "link",
+  [SYS_mkdir]   "mkdir",
+  [SYS_close]   "close",
+  [SYS_trace]   "trace",
+  [SYS_sysinfo] "sysinfo",
 };
 
 void
@@ -138,6 +181,9 @@ syscall(void)
   num = p->trapframe->a7;
   if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
     p->trapframe->a0 = syscalls[num]();
+    if((p->trace_mask >> num) & 1) {
+      printf("%d: syscall %s -> %d\n", p->pid, syscalls_name[num], p->trapframe->a0);
+    }
   } else {
     printf("%d %s: unknown sys call %d\n",
             p->pid, p->name, num);

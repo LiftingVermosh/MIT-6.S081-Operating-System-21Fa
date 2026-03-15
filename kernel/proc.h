@@ -105,4 +105,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  /* ======== Updated for lab 2 ======== */
+  uint64 trace_mask;           // Trace mask for this process 
 };

@@ -1,3 +1,11 @@
+/** proc.c - 负责进程的生命周期及调度实现
+ *    - 初始化 procinit()
+ *    - 分配和释放 allocproc() freeproc()
+ *    - 生命周期管理 fork() exit() wait()
+ *    - 进程调度 scheduler()
+ *    - 进程同步 sleep() wakeup()
+ */
+
 #include "types.h"
 #include "param.h"
 #include "memlayout.h"
@@ -288,6 +296,7 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+  np->trace_mask = p->trace_mask;   // 同步进程的 trace_mask
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -653,4 +662,22 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+}
+
+
+/* ===== Update for lab 2 ===== */
+
+/**
+ *  统计活跃进程数
+ */
+uint32 count_active_processes() {
+  uint32 count = 0;
+  for(int i = 0; i < NPROC; i++) {
+    acquire(&proc[i].lock);
+    if(proc[i].state != UNUSED) {
+      count++;
+    }
+    release(&proc[i].lock);
+  }
+  return count;
 }

@@ -36,3 +36,7 @@ entry("getpid");
 entry("sbrk");
 entry("sleep");
 entry("uptime");
+
+# Updated syscalls for lab 2
+entry("trace");
+entry("sysinfo");
