@@ -432,3 +432,28 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
     return -1;
   }
 }
+
+
+/* Update for lab 4 Page table */
+void recusive_print(pagetable_t pagetable, int level) {
+  for(int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+    if(!(pte & PTE_V)) continue;
+    for(int j = 0; j <= level; j++) {
+      printf(" ..");
+    }
+    printf("%d: pte %p pa %p\n", i, pte, PTE2PA(pte));
+    if((pte & PTE_V) && (pte & (PTE_R|PTE_W|PTE_X)) == 0){
+      // this PTE points to a lower-level page table.
+      uint64 child = PTE2PA(pte);
+      recusive_print((pagetable_t)child, level+1);
+    }
+  }
+}
+      
+
+void vmprint(pagetable_t pagetable) {
+  printf("page table %p\n", pagetable);
+  recusive_print(pagetable, 0);
+}
+

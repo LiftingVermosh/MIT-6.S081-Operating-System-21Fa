@@ -105,4 +105,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  /* Update for lab 4 Page table */
+  struct usyscall *phyical_page_table_pointer;  // Physical address of page table for process
 };

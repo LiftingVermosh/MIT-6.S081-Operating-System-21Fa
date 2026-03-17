@@ -77,10 +77,37 @@ sys_sleep(void)
 
 
 #ifdef LAB_PGTBL
-int
-sys_pgaccess(void)
-{
-  // lab pgtbl: your code here.
+int sys_pgaccess(void) {
+  uint64 target_addr, output_addr;
+  int num_pages;
+  const int SCAN_LIMIT = 64;
+  struct proc *p = myproc();
+  uint64 bitmask = 0;      
+
+  // 解析参数
+  if(argaddr(0, &target_addr) < 0 || argint(1, &num_pages) < 0 || argaddr(2, &output_addr) < 0)
+    return -1;
+
+  // 限制扫描页数 
+  if(num_pages > SCAN_LIMIT) num_pages = SCAN_LIMIT;
+
+  for(int i = 0; i < num_pages; i++) {
+    // 使用 walk 查找页表项指针
+    pte_t *pte = walk(p->pagetable, target_addr + i * PGSIZE, 0);
+    
+    // 检查 PTE 是否有效且 PTE_A 位是否被硬件标记 
+    if(pte != 0 && (*pte & PTE_V) && (*pte & PTE_A)) {
+      // 如果已访问，在位掩码的对应位置 1 
+      bitmask |= (1L << i);
+      
+      // 检查后清除 PTE_A 位
+      *pte &= ~PTE_A;
+    }
+  }
+
+  // 将构建好的位掩码拷贝回用户空间
+  if(copyout(p->pagetable, output_addr, (char *)&bitmask, sizeof(bitmask)) < 0)
+    return -1;
   return 0;
 }
 #endif
@@ -107,3 +134,5 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+/* Update for lab 4 Page table */
