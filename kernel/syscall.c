@@ -105,6 +105,10 @@ extern uint64 sys_wait(void);
 extern uint64 sys_write(void);
 extern uint64 sys_uptime(void);
 
+/* Update for lab 5 Alarm */
+extern uint64 sys_sigreturn(void);
+extern uint64 sys_sigalarm(void);
+
 static uint64 (*syscalls[])(void) = {
 [SYS_fork]    sys_fork,
 [SYS_exit]    sys_exit,
@@ -127,6 +131,10 @@ static uint64 (*syscalls[])(void) = {
 [SYS_link]    sys_link,
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
+
+/* Update for lab 5 Alarm */
+[SYS_sigreturn]   sys_sigreturn,
+[SYS_sigalarm]    sys_sigalarm, 
 };
 
 void

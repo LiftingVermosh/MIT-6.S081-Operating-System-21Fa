@@ -111,6 +111,7 @@ allocproc(void)
     if(p->state == UNUSED) {
       goto found;
     } else {
+      p->is_handling = 0;
       release(&p->lock);
     }
   }

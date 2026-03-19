@@ -58,6 +58,9 @@ sys_sleep(void)
   int n;
   uint ticks0;
 
+  /* for bttest */
+  backtrace();
+
   if(argint(0, &n) < 0)
     return -1;
   acquire(&tickslock);
@@ -94,4 +97,30 @@ sys_uptime(void)
   xticks = ticks;
   release(&tickslock);
   return xticks;
+}
+
+/* Update for lab 5 Alarm */
+uint64 sys_sigalarm(void){
+  int interval;
+  uint64 handle_func_addr;
+  if(argint(0, &interval)){
+    return -1;
+  }
+  if(argaddr(1, &handle_func_addr)){
+    return -1;
+  }
+  struct proc *p = myproc();
+  p->interval = interval;
+  p->handler = handle_func_addr;
+  p->counter = 0;
+  p->is_handling = 0;
+  return 0;
+}
+
+
+uint64 sys_sigreturn(void) {
+  struct proc *p = myproc();
+  p->is_handling = 0;
+  *p->trapframe = p->saved_tf;
+  return p->trapframe->a0;
 }

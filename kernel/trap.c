@@ -77,8 +77,18 @@ usertrap(void)
     exit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  if(which_dev == 2) {
+    if(p->interval){
+        p->counter++;
+      if(p->is_handling == 0 && p->counter == p->interval){
+        p->is_handling = 1;
+        p->saved_tf = *p->trapframe;
+        p->trapframe->epc = (uint64)p->handler;
+        p->counter = 0;
+      }
+    }
     yield();
+  }
 
   usertrapret();
 }

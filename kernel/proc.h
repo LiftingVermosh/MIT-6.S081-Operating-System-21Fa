@@ -105,4 +105,11 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  /* ==== Update for lab 05 ==== */
+  int interval;                 // 时钟周期
+  uint64 handler;              // 处理器
+  int counter;                 // 计数器
+  struct trapframe saved_tf;  // 保存的 trapframe
+  int is_handling;             // 处理标志位  
 };

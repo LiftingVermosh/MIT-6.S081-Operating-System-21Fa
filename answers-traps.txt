@@ -1,0 +1,14 @@
+1. Which registers contain arguments to functions? For example, which register holds 13 in main's call to printf?
+    a1, a2; a2
+
+2. Where is the call to function f in the assembly code for main? Where is the call to g? 
+    inlining and constant folding
+    f(x) -> return g(x)
+    g(x) -> x + 3
+    f(8) -> 11
+
+3. At what address is the function printf located?
+    0000000000000616 <printf>:
+
+4. What value is in the register ra just after the jalr to printf in main?
+    38
