@@ -37,36 +37,67 @@ void
 usertrap(void)
 {
   int which_dev = 0;
+  uint64 scause = r_scause();
+  uint64 stval = r_stval(); 
 
   if((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
 
-  // send interrupts and exceptions to kerneltrap(),
-  // since we're now in the kernel.
   w_stvec((uint64)kernelvec);
 
   struct proc *p = myproc();
   
-  // save user program counter.
   p->trapframe->epc = r_sepc();
   
-  if(r_scause() == 8){
+  if(scause == 8){
     // system call
-
     if(p->killed)
       exit(-1);
 
-    // sepc points to the ecall instruction,
-    // but we want to return to the next instruction.
     p->trapframe->epc += 4;
-
-    // an interrupt will change sstatus &c registers,
-    // so don't enable until done with those registers.
     intr_on();
-
     syscall();
+    
+  } else if(scause == 13 || scause == 15) { 
+    // 页错误
+    pte_t *pte;
+    uint64 va = PGROUNDDOWN(stval);
+    
+    pte = walk(p->pagetable, va, 0);
+    
+    if (pte == 0 || !(*pte & PTE_V) || !(*pte & PTE_U)) {
+      printf("usertrap: %s va %p, invalid page fault\n", p->name, va);
+      p->killed = 1; 
+      
+    } else if (!(*pte & PTE_W) && (*pte & PTE_COW)) {
+      // 禁用中断
+      intr_off();
+      
+      uint64 old_pa = PTE2PA(*pte);
+      char *new_pa = kalloc(); 
+      
+      if (new_pa == 0) {
+        printf("usertrap: kalloc failed for CoW\n");
+        p->killed = 1;
+        intr_on();  // 错误路径恢复
+      } else {
+        memmove(new_pa, (char*)old_pa, PGSIZE);
+        uint flags = PTE_FLAGS(*pte);
+        flags = (flags & ~PTE_COW) | PTE_W;
+        *pte = PA2PTE((uint64)new_pa) | flags;
+        kfree((void*)old_pa);
+        sfence_vma();
+        intr_on();  // ✅ 成功路径恢复
+      }
+    } else {
+      printf("usertrap: %s va %p, unexpected page fault scause %p\n",
+             p->name, va, scause);
+      p->killed = 1;
+    }
+    
   } else if((which_dev = devintr()) != 0){
     // ok
+    
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());
@@ -76,7 +107,6 @@ usertrap(void)
   if(p->killed)
     exit(-1);
 
-  // give up the CPU if this is a timer interrupt.
   if(which_dev == 2)
     yield();
 
@@ -146,6 +176,14 @@ kerneltrap()
   if((which_dev = devintr()) == 0){
     printf("scause %p\n", scause);
     printf("sepc=%p stval=%p\n", r_sepc(), r_stval());
+    printf("satp=%p\n", r_satp()); 
+    
+    struct proc *p = myproc();
+    if(p) {
+        printf("  Current process: pid=%d name=%s\n", p->pid, p->name);
+    } else {
+        printf("  No current process.\n");
+    }
     panic("kerneltrap");
   }
 

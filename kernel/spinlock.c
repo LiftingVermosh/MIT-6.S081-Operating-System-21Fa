@@ -102,8 +102,14 @@ pop_off(void)
   struct cpu *c = mycpu();
   if(intr_get())
     panic("pop_off - interruptible");
-  if(c->noff < 1)
+  if(c->noff < 1){
+    printf("ERROR: pop_off called when noff=%d, likely mismatch\n", c->noff);
+    printf("  CPU=%d, Process=%s (pid=%d)\n", 
+           cpuid(), 
+           myproc() ? myproc()->name : "none",
+           myproc() ? myproc()->pid : -1);
     panic("pop_off");
+  }
   c->noff -= 1;
   if(c->noff == 0 && c->intena)
     intr_on();

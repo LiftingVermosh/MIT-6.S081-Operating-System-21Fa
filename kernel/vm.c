@@ -167,17 +167,28 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 {
   uint64 a;
   pte_t *pte;
-
+  
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
-
+    
   for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
-    if((pte = walk(pagetable, a, 0)) == 0)
-      panic("uvmunmap: walk");
-    if((*pte & PTE_V) == 0)
-      panic("uvmunmap: not mapped");
-    if(PTE_FLAGS(*pte) == PTE_V)
+    pte = walk(pagetable, a, 0);
+    
+    // 允许跳过未映射的页面
+    if(pte == 0) {
+      // printf("uvmunmap: warning - va %p not found in page table\n", a);
+      continue;  // 跳过未映射的页面，而不是 panic
+    }
+    
+    if((*pte & PTE_V) == 0) {
+      // printf("uvmunmap: warning - va %p not valid (pte=%p)\n", a, *pte);
+      continue;  // 继续处理下一页
+    }
+    
+    if(PTE_FLAGS(*pte) == PTE_V) {
       panic("uvmunmap: not a leaf");
+    }
+    
     if(do_free){
       uint64 pa = PTE2PA(*pte);
       kfree((void*)pa);
@@ -300,31 +311,32 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
-  pte_t *pte;
-  uint64 pa, i;
-  uint flags;
-  char *mem;
+  return uvm_cow_copy(old, new, sz);
+//   pte_t *pte;
+//   uint64 pa, i;
+//   uint flags;
+//   char *mem;
 
-  for(i = 0; i < sz; i += PGSIZE){
-    if((pte = walk(old, i, 0)) == 0)
-      panic("uvmcopy: pte should exist");
-    if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
-    }
-  }
-  return 0;
+//   for(i = 0; i < sz; i += PGSIZE){
+//     if((pte = walk(old, i, 0)) == 0)
+//       panic("uvmcopy: pte should exist");
+//     if((*pte & PTE_V) == 0)
+//       panic("uvmcopy: page not present");
+//     pa = PTE2PA(*pte);
+//     flags = PTE_FLAGS(*pte);
+//     if((mem = kalloc()) == 0)
+//       goto err;
+//     memmove(mem, (char*)pa, PGSIZE);
+//     if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
+//       kfree(mem);
+//       goto err;
+//     }
+//   }
+//   return 0;
 
- err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
-  return -1;
+//  err:
+//   uvmunmap(new, 0, i / PGSIZE, 1);
+//   return -1;
 }
 
 // mark a PTE invalid for user access.
@@ -350,9 +362,50 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
+    
+    pte_t *pte = walk(pagetable, va0, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
       return -1;
+    
+    // 检测 CoW 页面
+    if((*pte & PTE_COW) && !(*pte & PTE_W)) {
+      uint64 old_pa = PTE2PA(*pte);
+      
+      // Note: 谁禁用谁启用。不应该在多层函数中重复禁用
+      // 保存并禁用中断状态
+      int saved_intr = intr_get();
+      intr_off();
+      
+      // 分配新页面（在禁用中断状态下）
+      char *new_pa = kalloc();
+      
+      // 恢复中断状态
+      if(saved_intr)
+        intr_on();
+      
+      if(new_pa == 0)
+        return -1;
+      
+      // 复制原页内容
+      memmove(new_pa, (char*)old_pa, PGSIZE);
+      
+      // 更新权限
+      uint flags = PTE_FLAGS(*pte);
+      flags = (flags & ~PTE_COW) | PTE_W;
+      *pte = PA2PTE((uint64)new_pa) | flags;
+      
+      // 减少旧页引用计数
+      kfree((void*)old_pa);
+      
+      // 更新物理地址
+      pa0 = (uint64)new_pa;
+      sfence_vma();
+    } else {
+      pa0 = PTE2PA(*pte);
+      if(!((*pte & PTE_U)))
+        return -1;
+    }
+    
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
@@ -375,8 +428,18 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
+    
+    // 找到 PTE
+    pte_t *pte = walk(pagetable, va0, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      return -1;
+    
+    // 检测 CoW 页面
+    // copyin 只是读取，不需要处理 CoW
+    // 直接获取物理地址即可
+    
+    pa0 = PTE2PA(*pte);
+    if(!((*pte & PTE_U)))
       return -1;
     n = PGSIZE - (srcva - va0);
     if(n > len)
@@ -431,4 +494,89 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+int uvm_cow_copy(
+  pagetable_t old_pagetable, 
+  pagetable_t new_pagetable, 
+  uint64 sz
+) {
+  pte_t *pte, *child_pte;
+  uint64 va;
+  int shared_count = 0;  // 记录已共享的页面数
+  
+  // 第一遍：只创建子进程的映射，不修改父进程
+  for (va = 0; va < sz; va += PGSIZE) {
+    pte = walk(old_pagetable, va, 0);
+    
+    if (pte == 0 || (*pte & PTE_V) == 0)
+      continue;
+    
+    if (!(*pte & PTE_U))
+      continue;
+    
+    uint64 pa = PTE2PA(*pte);
+    uint flags = PTE_FLAGS(*pte);
+    
+    // 为子进程创建 PTE
+    child_pte = walk(new_pagetable, va, 1);
+    if (child_pte == 0) {
+      // 失败：需要回滚
+      goto err;
+    }
+    
+    if (*child_pte & PTE_V) {
+      // 页面已映射，跳过
+      continue;
+    }
+    
+    // 增加引用计数
+    increase_ref_counts(pa);
+    shared_count++;
+    
+    // 确定子进程的标志
+    uint child_flags;
+    if (*pte & PTE_W) {
+      // 可写 → CoW
+      child_flags = (flags & ~PTE_W) | PTE_COW;
+    } else {
+      // 只读 → 直接共享
+      child_flags = flags;
+    }
+    
+    *child_pte = PA2PTE(pa) | child_flags;
+  }
+  
+  // 第二遍：修改父进程的可写页为 CoW
+  for (va = 0; va < sz; va += PGSIZE) {
+    pte = walk(old_pagetable, va, 0);
+    
+    if (pte == 0 || (*pte & PTE_V) == 0)
+      continue;
+    
+    if (!(*pte & PTE_U))
+      continue;
+    
+    if (*pte & PTE_W) {
+      // 清除写权限，添加 CoW 标志
+      uint parent_flags = (PTE_FLAGS(*pte) & ~PTE_W) | PTE_COW;
+      *pte = PA2PTE(PTE2PA(*pte)) | parent_flags;
+    }
+  }
+  
+  sfence_vma();
+  return 0;
+
+err:
+  // 回滚：递减已增加的引用计数
+  for (uint64 v = 0; v < va; v += PGSIZE) {
+    pte_t *p = walk(old_pagetable, v, 0);
+    if (p != 0 && (*p & PTE_V) && (*p & PTE_U)) {
+      uint64 pa = PTE2PA(*p);
+      kfree((void*)pa);  // 递减引用计数
+    }
+  }
+  
+  uvmunmap(new_pagetable, 0, va / PGSIZE, 0);
+  return -1;
 }

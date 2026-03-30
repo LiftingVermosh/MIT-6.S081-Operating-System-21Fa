@@ -281,12 +281,19 @@ fork(void)
     return -1;
   }
 
+  // NOTE: COW 不直接进行内存复制，而是分配新页表但让页表 PTE 指向 parent 的 phyiscal page 并设置 PTE_W 标志位
   // Copy user memory from parent to child.
-  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  // if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  //   freeproc(np);
+  //   release(&np->lock);
+  //   return -1;
+  // }
+  if(uvm_cow_copy(p->pagetable, np->pagetable, p->sz) < 0){
     freeproc(np);
     release(&np->lock);
     return -1;
   }
+
   np->sz = p->sz;
 
   // copy saved user registers.
