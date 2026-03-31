@@ -8,10 +8,12 @@
 #include "e1000_dev.h"
 #include "net.h"
 
+// Transmit Ring
 #define TX_RING_SIZE 16
 static struct tx_desc tx_ring[TX_RING_SIZE] __attribute__((aligned(16)));
 static struct mbuf *tx_mbufs[TX_RING_SIZE];
 
+// Receive Ring
 #define RX_RING_SIZE 16
 static struct rx_desc rx_ring[RX_RING_SIZE] __attribute__((aligned(16)));
 static struct mbuf *rx_mbufs[RX_RING_SIZE];
@@ -42,14 +44,14 @@ e1000_init(uint32 *xregs)
   // [E1000 14.5] Transmit initialization
   memset(tx_ring, 0, sizeof(tx_ring));
   for (i = 0; i < TX_RING_SIZE; i++) {
-    tx_ring[i].status = E1000_TXD_STAT_DD;
+    tx_ring[i].status = E1000_TXD_STAT_DD;  // Free to use
     tx_mbufs[i] = 0;
   }
   regs[E1000_TDBAL] = (uint64) tx_ring;
   if(sizeof(tx_ring) % 128 != 0)
     panic("e1000");
   regs[E1000_TDLEN] = sizeof(tx_ring);
-  regs[E1000_TDH] = regs[E1000_TDT] = 0;
+  regs[E1000_TDH] = regs[E1000_TDT] = 0;  // Empty ring
   
   // [E1000 14.4] Receive initialization
   memset(rx_ring, 0, sizeof(rx_ring));
@@ -58,13 +60,14 @@ e1000_init(uint32 *xregs)
     if (!rx_mbufs[i])
       panic("e1000");
     rx_ring[i].addr = (uint64) rx_mbufs[i]->head;
+    rx_ring[i].status = 0;
   }
   regs[E1000_RDBAL] = (uint64) rx_ring;
   if(sizeof(rx_ring) % 128 != 0)
     panic("e1000");
   regs[E1000_RDH] = 0;
   regs[E1000_RDT] = RX_RING_SIZE - 1;
-  regs[E1000_RDLEN] = sizeof(rx_ring);
+  regs[E1000_RDLEN] = sizeof(rx_ring);  // Ring buffer ready
 
   // filter by qemu's MAC address, 52:54:00:12:34:56
   regs[E1000_RA] = 0x12005452;
@@ -90,6 +93,9 @@ e1000_init(uint32 *xregs)
   regs[E1000_RDTR] = 0; // interrupt after every received packet (no timer)
   regs[E1000_RADV] = 0; // interrupt after every packet (no timer)
   regs[E1000_IMS] = (1 << 7); // RXDW -- Receiver Descriptor Write Back
+  regs[E1000_CTL] |= E1000_CTL_SLU;    // Set Link Up
+  regs[E1000_CTL] |= E1000_CTL_FRCSPD; // Force speed
+  regs[E1000_CTL] |= E1000_CTL_FRCDPLX;// Force duplex
 }
 
 int
@@ -102,21 +108,78 @@ e1000_transmit(struct mbuf *m)
   // the TX descriptor ring so that the e1000 sends it. Stash
   // a pointer so that it can be freed after sending.
   //
+  acquire(&e1000_lock);
+  uint32 tdt = regs[E1000_TDT];
+  uint32 tdh = regs[E1000_TDH]; 
   
+  if (((tdt + 1) % TX_RING_SIZE) == tdh) {
+      release(&e1000_lock);
+      return -1; // Ring full, cannot transmit
+  }
+  
+  if (tx_mbufs[tdt] != 0 && (tx_ring[tdt].status & E1000_TXD_STAT_DD)) {
+      mbuffree(tx_mbufs[tdt]);
+      tx_mbufs[tdt] = 0; // Mark as freed
+  } else if (tx_mbufs[tdt] != 0 && !(tx_ring[tdt].status & E1000_TXD_STAT_DD)) {
+      release(&e1000_lock);
+      return -1; // Slot still busy
+  }
+  
+  tx_ring[tdt].addr   = (uint64)m->head;
+  tx_ring[tdt].length = m->len;
+  tx_ring[tdt].cmd    = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_ring[tdt].status = 0;
+  
+  __sync_synchronize(); 
+  tx_mbufs[tdt] = m;
+  regs[E1000_TDT] = (tdt + 1) % TX_RING_SIZE;
+  
+  release(&e1000_lock);
   return 0;
 }
 
 static void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver an mbuf for each packet (using net_rx()).
-  //
-}
+  acquire(&e1000_lock);
+  uint32 idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+  
+  while (1) {
+    // 检查当前索引处的描述符是否已被 E1000 填充完成
+    if (! (rx_ring[idx].status & E1000_RXD_STAT_DD)) {
+      break;
+    }
+    
+    // 获取接收到的 mbuf 并设置其长度
+    struct mbuf *m = rx_mbufs[idx];
+    m->len = rx_ring[idx].length;
+    
+    // 扫描 RX 环，并将每个新数据包传递给网络栈 
+    release(&e1000_lock);
+    net_rx(m);  // 交给网络栈处理
+    acquire(&e1000_lock);
+    // 分配一个新的 mbuf 并将其放入描述符中 
+    struct mbuf *new_m = mbufalloc(0);
+    if (!new_m) {
+      panic("e1000_recv: mbufalloc failed"); 
+    }
 
+    __sync_synchronize(); 
+    
+    // 清除状态位，并将新的缓冲区地址交给硬件 
+    rx_ring[idx].addr   = (uint64) new_m->head;
+    rx_ring[idx].status = 0; 
+    rx_mbufs[idx]       = new_m;
+    
+    // 最后，将 E1000_RDT 寄存器更新为处理过的最后一个环描述符的索引 
+    regs[E1000_RDT] = idx;
+    
+    // 前进到下一个描述符
+    idx = (idx + 1) % RX_RING_SIZE;
+  }
+  
+  release(&e1000_lock);
+}
 void
 e1000_intr(void)
 {
