@@ -9,6 +9,8 @@
 #include "riscv.h"
 #include "defs.h"
 
+
+
 void freerange(void *pa_start, void *pa_end);
 
 extern char end[]; // first address after kernel.
@@ -18,16 +20,23 @@ struct run {
   struct run *next;
 };
 
-struct {
+/* Update for lab lock */
+typedef struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem_unit;
 
-void
-kinit()
-{
-  initlock(&kmem.lock, "kmem");
-  freerange(end, (void*)PHYSTOP);
+kmem_unit cpus_kmem[NCPU];
+
+void kinit() {
+  for(int i = 0; i < NCPU; ++i){
+    char cur_lock_name[10];
+    snprintf(cur_lock_name, sizeof(cur_lock_name), "kmem_%d", i);
+
+    initlock(&cpus_kmem[i].lock, cur_lock_name);
+  }
+
+  freerange(end, (void*)PHYSTOP); 
 }
 
 void
@@ -56,10 +65,16 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  // 获取当前 cpu
+  push_off();
+  int cur_cpu = cpuid();
+  pop_off();
+
+  acquire(&cpus_kmem[cur_cpu].lock);
+  r->next = cpus_kmem[cur_cpu].freelist;
+  cpus_kmem[cur_cpu].freelist = r;
+  release(&cpus_kmem[cur_cpu].lock);
+
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -70,11 +85,31 @@ kalloc(void)
 {
   struct run *r;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+  // 获取当前 cpu
+  push_off();
+  int cur_cpu = cpuid();
+  pop_off();
+  
+  acquire(&cpus_kmem[cur_cpu].lock);
+  r = cpus_kmem[cur_cpu].freelist;
+  if(r) {
+    cpus_kmem[cur_cpu].freelist = r->next;
+  }
+  release(&cpus_kmem[cur_cpu].lock);
+  
+  if(!r) {
+    for(int i = 0; i < NCPU; i++) {
+      if(i == cur_cpu) continue;
+      acquire(&cpus_kmem[i].lock);
+      r = cpus_kmem[i].freelist;
+      if(r) {
+        cpus_kmem[i].freelist = r->next;
+        release(&cpus_kmem[i].lock);
+        break; // 窃取到一个页面就退出
+      }
+      release(&cpus_kmem[i].lock);
+    }
+  }
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
