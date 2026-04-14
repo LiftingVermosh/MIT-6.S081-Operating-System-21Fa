@@ -291,6 +291,7 @@ sys_open(void)
   struct file *f;
   struct inode *ip;
   int n;
+  int depth = 0;
 
   if((n = argstr(0, path, MAXPATH)) < 0 || argint(1, &omode) < 0)
     return -1;
@@ -309,6 +310,32 @@ sys_open(void)
       return -1;
     }
     ilock(ip);
+    while(ip->type == T_SYMLINK && !(omode & O_NOFOLLOW)){
+      if(depth >= 10){ // 深度达到阈值，判定为死循环或过深 
+        iunlockput(ip);
+        end_op();
+        return -1;
+      }
+      // 从 inode 的数据块中读取目标路径
+      char target[MAXPATH];
+      if(readi(ip, 0, (uint64)target, 0, MAXPATH) <= 0){
+        iunlockput(ip);
+        end_op();
+        return -1;
+      }
+      
+      iunlockput(ip); // 释放当前链接的 inode
+      // 重新根据目标路径查找 inode
+      if((ip = namei(target)) == 0){ // 如果目标文件不存在，必须失败
+        end_op();
+        return -1;
+      }
+      ilock(ip);
+      depth++;
+    }
+    
+    // --- 符号链接处理结束 ---
+    // 后续原有的 inode 类型检查和文件结构体分配逻辑...
     if(ip->type == T_DIR && omode != O_RDONLY){
       iunlockput(ip);
       end_op();
@@ -482,5 +509,27 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+
+uint64 sys_symlink(void) {
+  char target[MAXPATH], path[MAXPATH];
+  struct inode *ip;
+  // 获取参数
+  if(argstr(0, target, MAXPATH) < 0 || argstr(1, path, MAXPATH) < 0) return -1;
+  begin_op();
+  // 创建 T_SYMLINK 类型的 inode
+  if((ip = create(path, T_SYMLINK, 0, 0)) == 0) {
+    end_op();
+    return -1;
+  }
+  // 将 target 写入 inode 数据块
+  if(writei(ip, 0, (uint64)target, 0, strlen(target)) != strlen(target)) {
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+  iunlockput(ip);
+  end_op();
   return 0;
 }
