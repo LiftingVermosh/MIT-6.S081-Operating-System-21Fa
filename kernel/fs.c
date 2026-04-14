@@ -401,6 +401,38 @@ bmap(struct inode *ip, uint bn)
     return addr;
   }
 
+  /* Update for lab fs */
+  // 校正局部偏移
+  bn -= NINDIRECT;
+  
+  if(bn < NINDIRECT * NINDIRECT) {
+    // 获取间接块地址
+    if((addr = ip->addrs[NDIRECT + 1]) == 0) {
+      ip->addrs[NDIRECT + 1] = addr = balloc(ip->dev);
+    }
+
+    // 二级 -> 一级块
+    bp = bread(ip->dev, addr);
+    a  = (uint*)bp->data;
+
+    // 先 / 后 % 定位
+    if((addr = a[bn / NINDIRECT]) == 0) {
+      a[bn / NINDIRECT] = addr = balloc(ip->dev);
+      log_write(bp);
+    }
+    brelse(bp);
+
+    bp = bread(ip->dev, addr);  // addr 已更新
+    a  = (uint*)bp->data;
+
+    if((addr = a[bn % NINDIRECT]) == 0){
+      a[bn % NINDIRECT] = addr = balloc(ip->dev);
+      log_write(bp);
+    }
+    brelse(bp);
+    return addr;
+  }
+
   panic("bmap: out of range");
 }
 
@@ -409,9 +441,9 @@ bmap(struct inode *ip, uint bn)
 void
 itrunc(struct inode *ip)
 {
-  int i, j;
-  struct buf *bp;
-  uint *a;
+  int i, j, k;
+  struct buf *bp, *bp2;
+  uint *a, *a2;
 
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
@@ -430,6 +462,27 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  // 二级块 Release
+  if(ip->addrs[NDIRECT + 1]) {
+    bp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    a  = (uint*)bp->data;
+    for(int i = 0; i < NINDIRECT; ++i){
+      if(a[i]) {
+        bp2 = bread(ip->dev, a[i]);
+        a2 = (uint*)bp2->data;
+        for(k = 0; k < NINDIRECT; k++){
+          if(a2[k])
+            bfree(ip->dev, a2[k]);
+        }
+        brelse(bp2); 
+        bfree(ip->dev, a[i]); 
+      }
+    }
+    brelse(bp); // 二级索引块的缓冲区
+    bfree(ip->dev, ip->addrs[NDIRECT+1]); // 二级索引块本身
+    ip->addrs[NDIRECT+1] = 0;
   }
 
   ip->size = 0;
