@@ -5,6 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 struct spinlock tickslock;
 uint ticks;
@@ -65,6 +69,70 @@ usertrap(void)
     intr_on();
 
     syscall();
+  } else if(r_scause() == 13 || r_scause() == 15) { // Load/Store page fault
+    uint64 target_addr = r_stval();
+    
+    if(target_addr >= MAXVA) {
+      p->killed = 1;
+    } else {
+      int found = 0;
+      uint64 va = PGROUNDDOWN(target_addr);
+      
+      for(int i = 0; i < 16; ++i) {
+        vma *v = &p->vmas[i];
+        if(v->vaild && va >= v->start_addr && 
+          va < v->start_addr + v->length) {
+          found = 1;
+          
+          // 检查该页是否已映射
+          pte_t *pte = walk(p->pagetable, va, 0);
+          if(pte != 0 && (*pte & PTE_V)) {
+            break;  // 页面已存在
+          }
+          
+          char *mem = kalloc();
+          if(mem == 0) {
+            p->killed = 1;
+            break;
+          }
+          
+          // 先清零，再读取文件内容
+          memset(mem, 0, PGSIZE);
+          
+          uint64 file_offset = v->offset + (va - v->start_addr);
+          
+          begin_op();
+          ilock(v->file->ip);
+          int n = readi(v->file->ip, 0, (uint64)mem, file_offset, PGSIZE);
+          iunlock(v->file->ip);
+          end_op();
+          
+          if(n < 0) {
+            kfree(mem);
+            p->killed = 1;
+            break;
+          }
+          // n 可能 < PGSIZE，剩余部分已被 memset 清零
+          
+          // 转换权限位
+          int pte_flags = PTE_U;
+          if(v->prot & PROT_READ)  pte_flags |= PTE_R;
+          if(v->prot & PROT_WRITE) pte_flags |= PTE_W;
+          if(v->prot & PROT_EXEC)  pte_flags |= PTE_X;
+          
+          if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, pte_flags) < 0) {
+            kfree(mem);
+            p->killed = 1;
+            break;
+          }
+          break;
+        }
+      }
+      
+      if(!found) {
+        p->killed = 1;
+      }
+    } 
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {

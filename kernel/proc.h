@@ -82,6 +82,20 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+/* Update for lab mmap */
+typedef struct {
+  uint64 start_addr;
+  int length;
+
+  struct file *file;  // 文件句柄
+  int offset;   // 起始偏移(貌似用不到)
+  
+  int prot;     // 权限位
+  int flags;    // 映射类型
+
+  int vaild;    // is used
+} vma;
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -105,4 +119,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  uint64 mmap_base;            //下一个可用的 mmap 虚拟地址
+  vma vmas[16];                // Virtual memory address
 };

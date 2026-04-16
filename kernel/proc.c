@@ -5,6 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "sleeplock.h" 
+#include "fs.h"     
+#include "file.h"  
+#include "fcntl.h"
 
 struct cpu cpus[NCPU];
 
@@ -141,6 +145,12 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // 初始化 mmap 基址
+  p->mmap_base = PGROUNDUP(p->sz);
+  for(int i = 0; i < 16; i++) {
+    p->vmas[i].vaild = 0;  // 标记所有 VMA 槽位为未使用
+  }
+
   return p;
 }
 
@@ -276,10 +286,18 @@ fork(void)
   struct proc *np;
   struct proc *p = myproc();
 
-  // Allocate process.
   if((np = allocproc()) == 0){
     return -1;
   }
+
+  // 复制 VMA 结构
+  for(i = 0; i < 16; i++){
+    if(p->vmas[i].vaild){
+      np->vmas[i] = p->vmas[i];
+      filedup(p->vmas[i].file);  // 增加文件引用计数
+    }
+  }
+  np->mmap_base = p->mmap_base;
 
   // Copy user memory from parent to child.
   if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
@@ -288,14 +306,13 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
-
-  // copy saved user registers.
+  
   *(np->trapframe) = *(p->trapframe);
 
-  // Cause fork to return 0 in the child.
+
   np->trapframe->a0 = 0;
 
-  // increment reference counts on open file descriptors.
+
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
@@ -344,6 +361,45 @@ exit(int status)
   if(p == initproc)
     panic("init exiting");
 
+  // 清理所有 VMA 映射
+  for(int i = 0; i < 16; i++) {
+    if(p->vmas[i].vaild) {
+      vma *v = &p->vmas[i];
+      
+      // 处理脏页写回（仅 MAP_SHARED，且仅限已映射的页面）
+      if(v->flags & MAP_SHARED) {
+        for(uint64 curr = v->start_addr; curr < v->start_addr + v->length; curr += PGSIZE) {
+          pte_t *pte = walk(p->pagetable, curr, 0);
+          if(pte && (*pte & PTE_V)) {  
+            uint64 file_offset = v->offset + (curr - v->start_addr);
+            uint64 pa = PTE2PA(*pte);
+            
+            begin_op();
+            ilock(v->file->ip);
+            writei(v->file->ip, 0, pa, file_offset, PGSIZE);
+            iunlock(v->file->ip);
+            end_op();
+          }
+        }
+      }
+      
+      // 仅解除已映射的页面
+      // printf("exit: unmapping VMA at %p, length %d\n", v->start_addr, v->length);
+      for(uint64 curr = v->start_addr; curr < v->start_addr + v->length; curr += PGSIZE) {
+        pte_t *pte = walk(p->pagetable, curr, 0);
+        // 只有在页面确实存在时才解除
+        if(pte && (*pte & PTE_V)) {
+          uint64 pa = PTE2PA(*pte);
+          *pte = 0;  // 直接清除 PTE
+          kfree((void*)pa);
+        }
+      }
+      
+      fileclose(v->file);
+      v->vaild = 0;
+    }
+  }
+  
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){
@@ -359,21 +415,15 @@ exit(int status)
   p->cwd = 0;
 
   acquire(&wait_lock);
-
-  // Give any children to init.
   reparent(p);
-
-  // Parent might be sleeping in wait().
   wakeup(p->parent);
   
   acquire(&p->lock);
-
   p->xstate = status;
   p->state = ZOMBIE;
 
   release(&wait_lock);
 
-  // Jump into the scheduler, never to return.
   sched();
   panic("zombie exit");
 }
